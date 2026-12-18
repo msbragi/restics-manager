@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Restic stacks backup, prune and cloud sync timer
+
+[Timer]
+# Runs daily at 03:00 Italian time (handles CET/CEST even if the VPS stays on UTC).
+OnCalendar=*-*-* 03:00:00 Europe/Rome
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

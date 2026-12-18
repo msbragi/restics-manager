@@ -1,0 +1,52 @@
+# Libreria riutilizzabile dei provider cloud per rclone.
+#
+# Come usarla:
+#   1. Copiare questo file in rclone.conf nella root del progetto (ignorato da git):
+#        cp rclone.conf.example rclone.conf
+#        chmod 600 rclone.conf
+#      (oppure nel percorso indicato da RCLONE_CONFIG_FILE in backup.env).
+#   2. Compilare o configurare solo la sezione del provider scelto in CLOUD_REMOTE.
+#      Per Google Drive (OAuth2), usare:
+#        rclone --config rclone.conf config reconnect gdrive:
+#      oppure creare il remote direttamente con:
+#        rclone --config rclone.conf config
+#   3. NON committare mai rclone.conf con credenziali o token reali.
+
+[gdrive]
+type = drive
+scope = drive.file
+use_trash = true
+# Opzionale ma consigliato: client_id e client_secret propri da Google Cloud Console
+# (evitano i rate-limit condivisi del client_id di default di rclone).
+client_id =
+client_secret =
+token =
+
+[hetzner-s3]
+type = s3
+provider = Other
+endpoint = fsn1.your-objectstorage.com
+region = fsn1
+access_key_id =
+secret_access_key =
+acl = private
+
+[b2]
+type = b2
+account =
+key =
+
+[r2]
+type = s3
+provider = Cloudflare
+endpoint = https://<ACCOUNT_ID>.r2.cloudflarestorage.com
+access_key_id =
+secret_access_key =
+acl = private
+
+[sftp]
+type = sftp
+host =
+user =
+port = 22
+key_file =

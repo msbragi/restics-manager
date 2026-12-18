@@ -34,6 +34,19 @@ parse_config_arguments() {
   done
 }
 
+valid_cloud_path() {
+  local path="$1" seg
+  local -a segs
+  [[ -z "$path" ]] && return 0
+  if [[ "$path" == /* || "$path" == -* || "$path" =~ [[:cntrl:]] || "$path" == *:* ]]; then
+    return 1
+  fi
+  IFS='/' read -r -a segs <<< "${path%/}"
+  for seg in "${segs[@]}"; do
+    [[ -n "$seg" && "$seg" != '.' && "$seg" != '..' ]] || return 1
+  done
+}
+
 read_config() {
   local line key value
   if [[ ! -e "$BACKUP_CONFIG" && ! -L "$BACKUP_CONFIG" ]]; then
@@ -59,13 +72,53 @@ read_config() {
     # No shell quoting/expansion: values must be literal absolute paths
     # (except RESTIC_IMAGE, which is a literal image reference).
     case "$key" in
-      BACKUP_ROOT|STACKS_DIR|REPOSITORIES_DIR|RESTIC_PASSWORD_FILE|BACKUP_LOG_DIR|RESTORE_DIR)
+      BACKUP_ROOT|STACKS_DIR|REPOSITORIES_DIR|RESTIC_PASSWORD_FILE|BACKUP_LOG_DIR|RESTORE_DIR|RCLONE_CONFIG_FILE)
         if [[ "$value" != /* || "$value" == *$'\n'* ]]; then
           printf 'ERROR: %s must be an absolute path\n' "$key" >&2
           return 2
         fi ;;
-      RESTIC_CHECK_TIMEOUT|RESTIC_BACKUP_TIMEOUT|RESTIC_PULL_TIMEOUT|DOCKER_TIMEOUT|STOP_RECOVERY_TIMEOUT)
+      NOTIFY_PUSH_URL)
+        if [[ -n "$value" && ( ! "$value" =~ ^https?://[^[:space:]]+$ || "$value" =~ [[:cntrl:]] ) ]]; then
+          printf 'ERROR: invalid NOTIFY_PUSH_URL\n' >&2
+          return 2
+        fi ;;
+      RESTIC_CHECK_TIMEOUT|RESTIC_BACKUP_TIMEOUT|RESTIC_PRUNE_TIMEOUT|RESTIC_PULL_TIMEOUT|DOCKER_TIMEOUT|STOP_RECOVERY_TIMEOUT|SYNC_TIMEOUT|NOTIFY_TIMEOUT)
         [[ "$value" =~ ^[0-9]+([.][0-9]+)?$ && "$value" =~ [1-9] ]] || return 2 ;;
+      RETENTION_KEEP_LAST|RETENTION_KEEP_DAILY|RETENTION_KEEP_WEEKLY|RETENTION_KEEP_MONTHLY|RETENTION_KEEP_YEARLY|LOG_RETENTION_DAYS)
+        if [[ ! "$value" =~ ^[0-9]+$ ]]; then
+          printf 'ERROR: %s must be a non-negative integer\n' "$key" >&2
+          return 2
+        fi ;;
+      CLOUD_REMOTE)
+        if [[ -n "$value" && ( ! "$value" =~ ^[A-Za-z0-9._-]+$ || "$value" == -* ) ]]; then
+          printf 'ERROR: invalid CLOUD_REMOTE\n' >&2
+          return 2
+        fi ;;
+      CLOUD_PATH)
+        if ! valid_cloud_path "$value"; then
+          printf 'ERROR: invalid CLOUD_PATH\n' >&2
+          return 2
+        fi ;;
+      CLOUD_MODE)
+        if [[ "$value" != mirror && "$value" != copy ]]; then
+          printf 'ERROR: CLOUD_MODE must be mirror or copy\n' >&2
+          return 2
+        fi ;;
+      CLOUD_BWLIMIT)
+        if [[ -n "$value" && ! "$value" =~ ^[0-9]+([.][0-9]+)?[KMGkmg]?$ ]]; then
+          printf 'ERROR: invalid CLOUD_BWLIMIT\n' >&2
+          return 2
+        fi ;;
+      CLOUD_TRANSFERS)
+        if [[ -n "$value" && ! "$value" =~ ^[1-9][0-9]*$ ]]; then
+          printf 'ERROR: CLOUD_TRANSFERS must be a positive integer\n' >&2
+          return 2
+        fi ;;
+      CLOUD_TPSLIMIT)
+        if [[ -n "$value" && ( ! "$value" =~ ^[0-9]+([.][0-9]+)?$ || ! "$value" =~ [1-9] ) ]]; then
+          printf 'ERROR: CLOUD_TPSLIMIT must be a positive number\n' >&2
+          return 2
+        fi ;;
       RESTIC_IMAGE)
         if [[ -z "$value" || "$value" =~ [[:space:]] ]]; then
           printf 'ERROR: invalid RESTIC_IMAGE\n' >&2
@@ -92,7 +145,8 @@ RESTIC_PASSWORD_FILE="${RESTIC_PASSWORD_FILE:-$BACKUP_ROOT/backup-secrets/restic
 RESTIC_IMAGE="${RESTIC_IMAGE:-restic/restic:0.19.1}"
 BACKUP_LOG_DIR="${BACKUP_LOG_DIR:-$BACKUP_ROOT/backup-logs}"
 RESTORE_DIR="${RESTORE_DIR:-$BACKUP_ROOT/restores}"
-readonly RESTORE_DIR
+RCLONE_CONFIG_FILE="${RCLONE_CONFIG_FILE:-$SCRIPT_DIR/rclone.conf}"
+readonly RESTORE_DIR RCLONE_CONFIG_FILE
 readonly BACKUP_LOG_DIR
 readonly BACKUP_ROOT STACKS_DIR REPOSITORIES_DIR RESTIC_PASSWORD_FILE RESTIC_IMAGE
 ERRORS=0
@@ -107,9 +161,25 @@ BACKUP_STOP_FLAGS=()
 BACKUP_INIT_TARGETS=()
 RESTIC_CHECK_TIMEOUT="${RESTIC_CHECK_TIMEOUT:-60}"
 RESTIC_BACKUP_TIMEOUT="${RESTIC_BACKUP_TIMEOUT:-3600}"
+RESTIC_PRUNE_TIMEOUT="${RESTIC_PRUNE_TIMEOUT:-3600}"
 RESTIC_PULL_TIMEOUT="${RESTIC_PULL_TIMEOUT:-600}"
 DOCKER_TIMEOUT="${DOCKER_TIMEOUT:-30}"
 STOP_RECOVERY_TIMEOUT="${STOP_RECOVERY_TIMEOUT:-120}"
+RETENTION_KEEP_LAST="${RETENTION_KEEP_LAST-}"
+RETENTION_KEEP_DAILY="${RETENTION_KEEP_DAILY-}"
+RETENTION_KEEP_WEEKLY="${RETENTION_KEEP_WEEKLY-}"
+RETENTION_KEEP_MONTHLY="${RETENTION_KEEP_MONTHLY-}"
+RETENTION_KEEP_YEARLY="${RETENTION_KEEP_YEARLY-}"
+CLOUD_REMOTE="${CLOUD_REMOTE-}"
+CLOUD_PATH="${CLOUD_PATH-}"
+CLOUD_MODE="${CLOUD_MODE:-mirror}"
+CLOUD_BWLIMIT="${CLOUD_BWLIMIT-}"
+CLOUD_TRANSFERS="${CLOUD_TRANSFERS-}"
+CLOUD_TPSLIMIT="${CLOUD_TPSLIMIT-}"
+SYNC_TIMEOUT="${SYNC_TIMEOUT:-3600}"
+NOTIFY_PUSH_URL="${NOTIFY_PUSH_URL-}"
+NOTIFY_TIMEOUT="${NOTIFY_TIMEOUT:-15}"
+LOG_RETENTION_DAYS="${LOG_RETENTION_DAYS:-30}"
 STOP_PID=""
 STOP_UNCERTAIN=0
 STOP_ERROR=""
@@ -253,20 +323,55 @@ parse_arguments() {
 # Validate overrides too; configuration values must never change command semantics.
 check_requirements() {
   local key value
-  for key in BACKUP_ROOT STACKS_DIR REPOSITORIES_DIR RESTIC_PASSWORD_FILE BACKUP_LOG_DIR RESTORE_DIR; do
+  for key in BACKUP_ROOT STACKS_DIR REPOSITORIES_DIR RESTIC_PASSWORD_FILE BACKUP_LOG_DIR RESTORE_DIR RCLONE_CONFIG_FILE; do
     value="${!key}"
     if [[ "$value" != /* || "$value" =~ [[:cntrl:]] || "$value" == *,* ]]; then
       record_error '' "$key must be an absolute path without control characters or comma"
       return 1
     fi
   done
-  for key in RESTIC_CHECK_TIMEOUT RESTIC_BACKUP_TIMEOUT RESTIC_PULL_TIMEOUT DOCKER_TIMEOUT STOP_RECOVERY_TIMEOUT; do
+  if [[ -n "$NOTIFY_PUSH_URL" && ( ! "$NOTIFY_PUSH_URL" =~ ^https?://[^[:space:]]+$ || "$NOTIFY_PUSH_URL" =~ [[:cntrl:]] ) ]]; then
+    record_error '' 'invalid NOTIFY_PUSH_URL'
+    return 1
+  fi
+  for key in RESTIC_CHECK_TIMEOUT RESTIC_BACKUP_TIMEOUT RESTIC_PRUNE_TIMEOUT RESTIC_PULL_TIMEOUT DOCKER_TIMEOUT STOP_RECOVERY_TIMEOUT SYNC_TIMEOUT NOTIFY_TIMEOUT; do
     value="${!key}"
     if [[ ! "$value" =~ ^[0-9]+([.][0-9]+)?$ || ! "$value" =~ [1-9] ]]; then
       record_error '' "$key must be a positive duration in seconds"
       return 1
     fi
   done
+  for key in RETENTION_KEEP_LAST RETENTION_KEEP_DAILY RETENTION_KEEP_WEEKLY RETENTION_KEEP_MONTHLY RETENTION_KEEP_YEARLY LOG_RETENTION_DAYS; do
+    value="${!key}"
+    if [[ -n "$value" && ! "$value" =~ ^[0-9]+$ ]]; then
+      record_error '' "$key must be a non-negative integer"
+      return 1
+    fi
+  done
+  if [[ -n "$CLOUD_REMOTE" && ( ! "$CLOUD_REMOTE" =~ ^[A-Za-z0-9._-]+$ || "$CLOUD_REMOTE" == -* ) ]]; then
+    record_error '' 'invalid CLOUD_REMOTE'
+    return 1
+  fi
+  if ! valid_cloud_path "$CLOUD_PATH"; then
+    record_error '' 'invalid CLOUD_PATH'
+    return 1
+  fi
+  if [[ "$CLOUD_MODE" != mirror && "$CLOUD_MODE" != copy ]]; then
+    record_error '' 'CLOUD_MODE must be mirror or copy'
+    return 1
+  fi
+  if [[ -n "$CLOUD_BWLIMIT" && ! "$CLOUD_BWLIMIT" =~ ^[0-9]+([.][0-9]+)?[KMGkmg]?$ ]]; then
+    record_error '' 'invalid CLOUD_BWLIMIT'
+    return 1
+  fi
+  if [[ -n "$CLOUD_TRANSFERS" && ! "$CLOUD_TRANSFERS" =~ ^[1-9][0-9]*$ ]]; then
+    record_error '' 'CLOUD_TRANSFERS must be a positive integer'
+    return 1
+  fi
+  if [[ -n "$CLOUD_TPSLIMIT" && ( ! "$CLOUD_TPSLIMIT" =~ ^[0-9]+([.][0-9]+)?$ || ! "$CLOUD_TPSLIMIT" =~ [1-9] ) ]]; then
+    record_error '' 'CLOUD_TPSLIMIT must be a positive number'
+    return 1
+  fi
   if [[ -z "$RESTIC_IMAGE" || "$RESTIC_IMAGE" == -* || "$RESTIC_IMAGE" =~ [[:space:]] ]]; then
     record_error '' 'invalid RESTIC_IMAGE'
     return 1
@@ -529,6 +634,8 @@ inspect_stack() {
   local stack="$1" name="$2" descriptor
   descriptor="${stack%/}/.backup"
   local line stop_seen=0 stop_value='' rel errors_before="$ERRORS"
+  local retention_off_seen=0 keep_seen=0 keep_nonzero=0 rkey rval
+  local -A retention_keys=()
   local -a declared=()
 
   if ! safe_directory "${stack%/}"; then
@@ -569,6 +676,27 @@ inspect_stack() {
       stop_value="${line#docker-stop=}"
       continue
     fi
+    if [[ "$line" == retention=* ]]; then
+      rval="${line#retention=}"
+      if [[ "$rval" != off ]] || ((retention_off_seen)); then
+        record_error "$name" "invalid or duplicate retention directive: $line"
+      else
+        retention_off_seen=1
+      fi
+      continue
+    fi
+    if [[ "$line" =~ ^(keep-last|keep-daily|keep-weekly|keep-monthly|keep-yearly)=(.*)$ ]]; then
+      rkey="${BASH_REMATCH[1]}"
+      rval="${BASH_REMATCH[2]}"
+      if [[ -n "${retention_keys[$rkey]:-}" || ! "$rval" =~ ^[0-9]+$ ]]; then
+        record_error "$name" "invalid or duplicate retention directive: $line"
+      else
+        retention_keys["$rkey"]="$rval"
+        keep_seen=1
+        (( rval > 0 )) && keep_nonzero=1
+      fi
+      continue
+    fi
     if [[ "$line" == *=* ]]; then
       record_error "$name" "unknown directive: $line"
       continue
@@ -588,6 +716,11 @@ inspect_stack() {
   else
     log_info "  Docker stop: $stop_value"
     emit_event 'docker_stop_policy' "$name" 'ok' "$stop_value"
+  fi
+  if ((retention_off_seen && keep_seen)); then
+    record_error "$name" 'retention=off cannot be combined with keep-* directives'
+  elif ((keep_seen && !keep_nonzero)); then
+    record_error "$name" 'at least one keep-* directive must be greater than 0 (or use retention=off)'
   fi
   if ((${#declared[@]} == 0)); then
     record_error "$name" 'no valid paths declared'
@@ -907,6 +1040,12 @@ collect_backup_paths() {
     if [[ "$line" == docker-stop=* ]]; then
       stop_count=$((stop_count + 1))
       [[ "$line" == docker-stop=false || "$line" == docker-stop=true || "$line" == docker-stop=skip ]] || return 1
+      continue
+    fi
+    if [[ "$line" == retention=off ]]; then
+      continue
+    fi
+    if [[ "$line" =~ ^(keep-last|keep-daily|keep-weekly|keep-monthly|keep-yearly)=[0-9]+$ ]]; then
       continue
     fi
     [[ "$line" != *=* ]] || { record_error "$name" 'unknown descriptor directive'; return 1; }

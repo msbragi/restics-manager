@@ -1,5 +1,16 @@
 # TODO — Backup Docker con Restic
 
+## Rotazione backup locali e sync su cloud — 18 dicembre 2026
+
+- [x] Redigere il piano di dettaglio [cloud_backup_plan.md](file:///workspace/restics/cloud_backup_plan.md) e aggiungere `rclone.conf` a `.gitignore` con libreria versionata `rclone.conf.example` (`gdrive`, `hetzner-s3`, `b2`, `r2`, `sftp`).
+- [x] Estendere `backup.env` e `stacks-backup.sh` (`read_config`, `initialize_config`, `check_requirements`, `inspect_stack`, `collect_backup_paths`) per supportare chiavi retention/cloud e direttive `.backup` (`retention=off`, `keep-*`).
+- [x] Implementare `stacks-prune.sh` riusando `run_engine` e `acquire_run_lock` di `stacks-backup.sh`, con `--group-by host`, `--stack`, `--dry-run`, `--no-prune`, politica globale e override per stack; verificato con `tests/prune.sh`.
+- [x] Implementare `stacks-sync.sh` con `rclone` sull'host sotto lo stesso `flock`, controllo permessi `600`/`400` su `RCLONE_CONFIG_FILE`, verifica `listremotes`, `--exclude '/locks/**'`, modalità `mirror`/`copy`, `--remote`, `--dry-run` e redazione segreti nei log; verificato con `tests/sync.sh`.
+- [x] Aggiornare `README.md` e verificare sintassi e l'intera suite di test simulati `tests/*.sh` (7/7 PASS).
+- [x] Collaudo reale dell'utente: rotazione locale (`stacks-prune.sh`) e sync reale verso Google Drive (`stacks-sync.sh`) completati (incluso fix owner `root:root` mode `700` su `backup-logs` e verifica secondo passaggio incrementale).
+- [x] Implementata pipeline automatica `stacks-run-all.sh` (`backup -> prune -> sync -> pulizia log -> push Uptime Kuma`), template `systemd` (`deploy/systemd/restic-stacks-backup.{service,timer}`, `03:00 Europe/Rome`), `backup.env.example` versionato (`backup.env` in `.gitignore` con `NOTIFY_PUSH_URL`) e test `tests/run-all.sh`.
+- [x] Creata guida operativa compatta per il deploy sulla VPS in `VPS_CLOUD_SETUP.md` (incluso setup Uptime Kuma `:2` e automazione `systemd`).
+
 ## Wrapper nativo separato — 12 novembre 2026
 
 - [x] Creare run-restic.sh senza modificare stacks-backup.sh o stacks-restore.sh; riusare initialize_config, controlli percorsi e detect_restic dal modulo esistente.

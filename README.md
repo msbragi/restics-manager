@@ -183,6 +183,53 @@ Other command names and options are validated by Restic without spelling correct
 
 Only the selected repository and password are mounted. File arguments refer to paths **inside the container**, not arbitrary host paths. Repository operations such as `forget`, `prune`, `unlock` and `repair` are not blocked: their normal Restic behavior applies. Native `check` verifies repository integrity, unlike the specialist `stacks-backup.sh --check`, which validates backup configuration and repository access.
 
+## Local retention (prune)
+
+`stacks-prune.sh` applies Restic retention (`forget --group-by host --prune`) to initialized stack repositories under the same exclusive `flock` (`REPOSITORIES_DIR/.stacks-backup.lock`) used by `stacks-backup.sh`. It does not stop or inspect application containers.
+
+```bash
+# Simulate retention without deleting snapshots or pruning packs.
+sudo bash stacks-prune.sh -c backup.env --dry-run
+
+# Apply retention to a single stack.
+sudo bash stacks-prune.sh -c backup.env --stack traefik-proxy
+
+# Run forget without repacking/pruning data packs.
+sudo bash stacks-prune.sh -c backup.env --no-prune
+```
+
+Global defaults are configured in `backup.env` (`RETENTION_KEEP_LAST`, `RETENTION_KEEP_DAILY`, `RETENTION_KEEP_WEEKLY`, `RETENTION_KEEP_MONTHLY`, `RETENTION_KEEP_YEARLY`, `RESTIC_PRUNE_TIMEOUT`). Per-stack overrides can be declared in `<stack>/.backup`:
+
+- `keep-last=N`, `keep-daily=N`, `keep-weekly=N`, `keep-monthly=N`, `keep-yearly=N` — replaces the global policy for that stack (at least one value must be `> 0`).
+- `retention=off` — skips automatic rotation for that stack (cannot be combined with `keep-*`).
+
+## Cloud sync (rclone)
+
+`stacks-sync.sh` synchronizes the already-encrypted local Restic repositories under `REPOSITORIES_DIR` to a cloud remote using the host `rclone` binary, coordinated by the same `flock` as backup and prune. Local Restic locks (`/locks/**`) are always excluded.
+
+1. Copy `rclone.conf.example` to `rclone.conf` alongside the scripts (ignored by git) and restrict permissions:
+
+```bash
+cp rclone.conf.example rclone.conf
+chmod 600 rclone.conf
+```
+
+2. Configure the selected provider section (for example `[gdrive]` with `rclone --config rclone.conf config reconnect gdrive:`).
+3. Set `CLOUD_REMOTE`, `CLOUD_PATH`, `CLOUD_MODE` (`mirror` for `rclone sync`, `copy` for additive `rclone copy`), and optional transfer limits (`CLOUD_BWLIMIT`, `CLOUD_TRANSFERS`, `CLOUD_TPSLIMIT`, `SYNC_TIMEOUT`) in `backup.env`. `RCLONE_CONFIG_FILE` defaults to `rclone.conf` alongside the scripts and must have mode `600` or `400`.
+
+```bash
+# Dry-run sync for one stack.
+sudo bash stacks-sync.sh -c backup.env --stack traefik-proxy --dry-run
+
+# Sync all initialized repositories to the configured CLOUD_REMOTE.
+sudo bash stacks-sync.sh -c backup.env
+
+# Override the remote defined in backup.env for a single run.
+sudo bash stacks-sync.sh -c backup.env --remote hetzner-s3 --dry-run
+```
+
+In `mirror` mode, deletions produced by local pruning are propagated to the cloud target. Protect remote history via cloud-side Trash (Google Drive `use_trash = true`) or bucket versioning / Object Lock (S3, Backblaze B2, Cloudflare R2, Hetzner Object Storage). Diagnostic logs saved in `BACKUP_LOG_DIR` automatically redact tokens and secret keys from `RCLONE_CONFIG_FILE`.
+
 ## Manual off-site copy and recovery
 
 Run rsync **from the receiving PC/VPS**, pulling the complete encrypted repositories from the source. Keep the SSH private key on the receiving machine. The source account needs read/traverse access to repositories, but not the Restic password. A dedicated group can provide read access while the password stays root-only. New repository files may need their group permissions reapplied after backup or pruning; this is not automated by the scripts.

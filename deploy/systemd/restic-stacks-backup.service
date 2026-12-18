@@ -1,0 +1,15 @@
+[Unit]
+Description=Restic stacks backup, local prune, cloud sync and Uptime Kuma push
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/restic-manager
+ExecStart=/usr/bin/env bash /opt/restic-manager/stacks-run-all.sh -c /opt/restic-manager/backup.env
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+StandardOutput=journal
+StandardError=journal

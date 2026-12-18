@@ -1,3 +1,5 @@
 .hidden
+backup.env
 backup-test.env
 *.jsonl
+rclone.conf
